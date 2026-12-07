@@ -73,11 +73,12 @@ export function handlePull(
 
         //set target company
         let targetCompany = '##SVCurrentCompany'; //default value
+        const requestedCompany = inputParams.get('targetCompany');
         if (
-          inputParams.has('targetCompany') &&
-          typeof inputParams.get(targetCompany) == 'string'
+          typeof requestedCompany === 'string' &&
+          requestedCompany.trim() !== ''
         )
-          targetCompany = inputParams.get(targetCompany); //extract from request object
+          targetCompany = requestedCompany.trim(); //extract from request object
 
         lstInputs.set('targetCompany', targetCompany); //add targetCompany as one of the params
 
@@ -165,7 +166,7 @@ function sendTally(
       const xmlResponse = await postTallyXML(xmlRequest);
       resolve(xmlResponse);
     } catch (err) {
-      reject('');
+      reject(err);
     }
   });
 }
@@ -204,8 +205,10 @@ export function postTallyXML(xml: string): Promise<string> {
         },
       );
       req.on('error', (reqError) => {
-        if (reqError && reqError.message === 'ECONNREFUSED')
-          reject('Unable to connect to Tally');
+        if ((reqError as NodeJS.ErrnoException)?.code === 'ECONNREFUSED')
+          reject(
+            `Unable to connect to Tally at ${tally_host}:${tally_port}. Is Tally running with its gateway (Server) enabled on this port?`,
+          );
         else reject(reqError);
       });
       req.write(xml, 'utf16le');
@@ -350,10 +353,11 @@ function extractReport(
         reportConfig.output.datatype == 'array' &&
         reportConfig.output.fields
       ) {
-        const data: any[] = processRows(
-          resultObj['DATA']['ROW'],
-          reportConfig.output.fields,
-        );
+        // A report with no matching rows comes back as an empty <DATA/>.
+        const rows = resultObj?.['DATA']?.['ROW'];
+        const data: any[] = Array.isArray(rows)
+          ? processRows(rows, reportConfig.output.fields)
+          : [];
         retval.data = data;
       } else {
         if (
@@ -372,6 +376,11 @@ function extractReport(
         }
       }
     } catch (err) {
+      // Surface transport/parse failures instead of returning empty data,
+      // which callers would otherwise mistake for "no rows".
+      if (typeof err === 'string' && err !== '') retval.error = err;
+      else if (err instanceof Error && err.message) retval.error = err.message;
+      else retval.error = 'Failed to fetch data from Tally';
     } finally {
       resolve(retval);
     }

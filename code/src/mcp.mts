@@ -2,6 +2,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { cacheTable, executeSQL } from './database.mjs';
 import { handlePush } from './push.mjs';
+import {
+  createSnapshot,
+  deleteSnapshot,
+  listSnapshots,
+  querySnapshots,
+  SNAPSHOT_SCHEMA_DESCRIPTION,
+} from './snapshot.mjs';
 import { handlePull, jsonToTSV } from './tally.mjs';
 
 export async function registerMcpServer(): Promise<McpServer> {
@@ -15,7 +22,7 @@ export async function registerMcpServer(): Promise<McpServer> {
     'query-database',
     {
       title: 'Query Database',
-      description: `Run SQL queries on cached Tally data. Other tools (trial-balance, ledger-account, etc.) cache their results in temporary in-memory SQL tables and return a tableID. Use this tool to query those tables with standard SQL (SQLite dialect) for aggregation, filtering, sorting, and joins. Dates are stored as 'YYYY-MM-DD' text — use SQLite date functions (date(), strftime()) rather than DuckDB-style date_trunc. Tables auto-expire after 15 minutes. Returns tab-separated output.`,
+      description: `Run SQL queries on cached Tally data. Other tools (trial-balance, ledger-account, etc.) cache their results in temporary in-memory SQL tables and return a tableID. Use this tool to query those tables with standard SQL (SQLite dialect) for aggregation, filtering, sorting, and joins. Dates are stored as 'YYYY-MM-DD' text — use SQLite date functions (date(), strftime()) rather than DuckDB-style date_trunc. Tables auto-expire after 15 minutes. Returns tab-separated output. For saved past-year data (snapshots) use query-snapshots instead.`,
       inputSchema: {
         sql: z
           .string()
@@ -31,6 +38,161 @@ export async function registerMcpServer(): Promise<McpServer> {
       return {
         content: [{ type: 'text', text: resp }],
       };
+    },
+  );
+
+  const errorText = (err: unknown) => ({
+    isError: true,
+    content: [
+      {
+        type: 'text' as const,
+        text: err instanceof Error ? err.message : String(err),
+      },
+    ],
+  });
+
+  mcpServer.registerTool(
+    'create-snapshot',
+    {
+      title: 'Create Snapshot',
+      description: `Save a copy of a period of a Tally company (usually a full financial year) to a local file, so it can be queried later with query-snapshots even when a different company is open in Tally. Use this when the user keeps each financial year as a separate company: open last year's company in Tally, snapshot it, then open the current year's company and use query-snapshots to see how similar transactions were booked last year. Stores every voucher's ledger lines and stock item lines, each ledger with its group and balances, and the group tree. Taking a snapshot of the same company and period again replaces the old one, so re-run it after changing entries in that company. Can take a minute for a busy year (data is pulled month by month). Returns a summary with the snapshot_id and row counts.`,
+      inputSchema: {
+        targetCompany: z
+          .string()
+          .optional()
+          .describe(
+            'optional company name. leave it blank or skip this to snapshot the company currently active in Tally. validate it using list-master tool with collection as company if specified',
+          ),
+        fromDate: z
+          .string()
+          .describe(
+            'start of the period in YYYY-MM-DD format, e.g. 2025-04-01 for FY 2025-26',
+          ),
+        toDate: z
+          .string()
+          .describe(
+            'end of the period in YYYY-MM-DD format, e.g. 2026-03-31 for FY 2025-26',
+          ),
+        label: z
+          .string()
+          .optional()
+          .describe('optional short label, e.g. "FY 2025-26"'),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const info = await createSnapshot({
+          targetCompany: args.targetCompany,
+          fromDate: args.fromDate,
+          toDate: args.toDate,
+          label: args.label,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(info) }],
+        };
+      } catch (err) {
+        return errorText(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'list-snapshots',
+    {
+      title: 'List Snapshots',
+      description: `List the saved snapshots of past periods (see create-snapshot). Returns snapshot_id, company, from_date, to_date, label, created_at and row counts as tab-separated text. Use the snapshot_id to filter query-snapshots results to one company/year.`,
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      try {
+        const rows = listSnapshots();
+        return {
+          content: [
+            {
+              type: 'text',
+              text: rows.length
+                ? jsonToTSV(rows.map((r) => ({ ...r, label: r.label ?? '' })))
+                : 'No snapshots saved yet. Use create-snapshot.',
+            },
+          ],
+        };
+      } catch (err) {
+        return errorText(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'query-snapshots',
+    {
+      title: 'Query Snapshots',
+      description: `Run a read-only SQL query (SQLite dialect, SELECT or WITH only) on saved snapshots of past periods. Works without Tally being open on that company. Typical use while entering current-year vouchers: find how a similar transaction was booked last year, e.g. search narrations or a party and see which ledgers it went to. Tables: ${SNAPSHOT_SCHEMA_DESCRIPTION}. voucher_lines has one row per ledger line of each voucher (lines of the same voucher share master_id); inventory_lines has one row per stock item line, with the sales/purchase ledger in ledger_name. Amounts: negative = debit, positive = credit. Dates are 'YYYY-MM-DD' text. Example: SELECT ledger_name, COUNT(*) n FROM voucher_lines WHERE master_id IN (SELECT master_id FROM voucher_lines WHERE narration LIKE '%rent%') GROUP BY ledger_name ORDER BY n DESC. Use list-snapshots to see what is saved; filter by snapshot_id if there are several. Returns tab-separated output.`,
+      inputSchema: {
+        sql: z
+          .string()
+          .describe(
+            'SELECT query to run on the snapshot store (SQLite dialect)',
+          ),
+      },
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const text = await querySnapshots(args.sql);
+        return { content: [{ type: 'text', text }] };
+      } catch (err) {
+        return errorText(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'delete-snapshot',
+    {
+      title: 'Delete Snapshot',
+      description: `Permanently delete a saved snapshot by its snapshot_id (see list-snapshots). Does not touch Tally. Confirm with the user before calling.`,
+      inputSchema: {
+        snapshotId: z
+          .number()
+          .int()
+          .describe('snapshot_id from list-snapshots'),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const deleted = deleteSnapshot(args.snapshotId);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: deleted
+                ? `Deleted snapshot ${args.snapshotId}.`
+                : `No snapshot with id ${args.snapshotId}.`,
+            },
+          ],
+        };
+      } catch (err) {
+        return errorText(err);
+      }
     },
   );
 

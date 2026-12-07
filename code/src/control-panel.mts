@@ -14,6 +14,12 @@ import {
   saveConfig,
   type TallyConfig,
 } from './config.mjs';
+import {
+  createSnapshot,
+  deleteSnapshot,
+  getSnapshotPath,
+  listSnapshots,
+} from './snapshot.mjs';
 import { utility } from './utility.mjs';
 
 // A minimal report-style TDL (same shape as pull/list-master.xml) that lists the
@@ -212,6 +218,56 @@ export function createControlPanelApp(): express.Express {
     });
   });
 
+  app.get('/api/snapshots', (_req, res) => {
+    try {
+      res.json({
+        ok: true,
+        path: getSnapshotPath(),
+        snapshots: listSnapshots(),
+      });
+    } catch (err) {
+      res.json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.post('/api/snapshots', async (req, res) => {
+    const body = req.body ?? {};
+    try {
+      const snapshot = await createSnapshot({
+        targetCompany:
+          typeof body.company === 'string' ? body.company : undefined,
+        fromDate: String(body.fromDate ?? ''),
+        toDate: String(body.toDate ?? ''),
+        label: typeof body.label === 'string' ? body.label : undefined,
+      });
+      res.json({ ok: true, snapshot });
+    } catch (err) {
+      res.json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.delete('/api/snapshots/:id', (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (Number.isNaN(id)) {
+      res.status(400).json({ ok: false, error: 'Invalid snapshot id' });
+      return;
+    }
+    try {
+      res.json({ ok: deleteSnapshot(id) });
+    } catch (err) {
+      res.json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
   return app;
 }
 
@@ -333,6 +389,10 @@ export const PAGE_HTML = `<!doctype html>
   .msg.err { color: var(--err); }
   ul.companies { margin: 8px 0 0; padding-left: 18px; }
   code { background: var(--bg); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+  body { flex-direction: column; align-items: center; gap: 20px; }
+  table.snaps { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }
+  table.snaps th, table.snaps td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+  table.snaps button { padding: 4px 10px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -368,6 +428,37 @@ export const PAGE_HTML = `<!doctype html>
     <p class="sub" style="margin-top:12px">Use <b>Claude Desktop</b> for the desktop app, or <b>Claude Code</b> for the CLI — they store settings in different places.</p>
 
     <div id="msg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <h1>Past-year snapshots</h1>
+    <p class="sub">Save a copy of a financial year so Claude can look at it while another company is open in Tally. Open that year's company in Tally first, or type its name below.</p>
+
+    <div class="row">
+      <div>
+        <label for="snapFrom">From</label>
+        <input id="snapFrom" type="date" />
+      </div>
+      <div>
+        <label for="snapTo">To</label>
+        <input id="snapTo" type="date" />
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="snapCompany">Company <span class="hint">(optional)</span></label>
+        <input id="snapCompany" placeholder="(active company)" />
+      </div>
+      <div>
+        <label for="snapLabel">Label <span class="hint">(optional)</span></label>
+        <input id="snapLabel" placeholder="FY 2025-26" />
+      </div>
+    </div>
+    <div class="buttons">
+      <button id="snapCreate" type="button" class="primary">Take snapshot</button>
+    </div>
+    <div id="snapMsg" class="msg"></div>
+    <table id="snapTable" class="snaps"></table>
   </div>
 
 <script>
@@ -463,8 +554,55 @@ export const PAGE_HTML = `<!doctype html>
   $("connectDesktop").onclick = () => connect("desktop");
   $("connectCode").onclick = () => connect("code");
 
+  const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  function setSnapMsg(text, cls) { const m = $("snapMsg"); m.className = "msg " + (cls || ""); m.textContent = text; }
+
+  async function loadSnapshots() {
+    const t = $("snapTable");
+    try {
+      const r = await fetch("/api/snapshots");
+      const d = await r.json();
+      if (!d.ok) { t.innerHTML = ""; setSnapMsg("❌ " + d.error, "err"); return; }
+      if (!d.snapshots.length) { t.innerHTML = "<tr><td>No snapshots yet.</td></tr>"; return; }
+      t.innerHTML = "<tr><th>Company</th><th>Period</th><th>Label</th><th>Lines</th><th></th></tr>" +
+        d.snapshots.map((s) => "<tr><td>" + esc(s.company) + "</td><td>" + esc(s.from_date) + " → " + esc(s.to_date) +
+          "</td><td>" + esc(s.label) + "</td><td>" + s.voucher_line_count +
+          "</td><td><button data-id='" + s.snapshot_id + "'>Delete</button></td></tr>").join("");
+      t.querySelectorAll("button[data-id]").forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm("Delete this snapshot?")) return;
+          await fetch("/api/snapshots/" + b.dataset.id, { method: "DELETE" });
+          loadSnapshots();
+        };
+      });
+    } catch (e) { setSnapMsg("❌ " + e.message, "err"); }
+  }
+
+  $("snapCreate").onclick = async () => {
+    const btn = $("snapCreate");
+    const fromDate = $("snapFrom").value, toDate = $("snapTo").value;
+    if (!fromDate || !toDate) { setSnapMsg("Pick both dates.", "err"); return; }
+    btn.disabled = true;
+    setSnapMsg("Taking snapshot… this can take a minute for a busy year.");
+    try {
+      const r = await fetch("/api/snapshots", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fromDate, toDate, company: $("snapCompany").value.trim(), label: $("snapLabel").value.trim() }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        const s = d.snapshot;
+        setSnapMsg("✅ Saved " + s.company + " (" + s.from_date + " → " + s.to_date + "): " + s.voucher_line_count +
+          " voucher lines, " + s.inventory_line_count + " item lines, " + s.ledger_count + " ledgers.", "ok");
+        loadSnapshots();
+      } else setSnapMsg("❌ " + (d.error || "Snapshot failed"), "err");
+    } catch (e) { setSnapMsg("❌ " + e.message, "err"); }
+    btn.disabled = false;
+  };
+
   loadConfig();
   refreshStatus();
+  loadSnapshots();
 </script>
 </body>
 </html>`;

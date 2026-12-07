@@ -501,6 +501,163 @@
                     }
                 ]
             }
+        },
+        {
+            "name": "company-name",
+            "input": [],
+            "output": {
+                "datatype": "string"
+            }
+        },
+        {
+            "name": "voucher-ledger-lines",
+            "input": [
+                {
+                    "name": "fromDate",
+                    "datatype": "date"
+                },
+                {
+                    "name": "toDate",
+                    "datatype": "date"
+                }
+            ],
+            "output": {
+                "datatype": "array",
+                "fields": [
+                    {
+                        "identifier": "F01",
+                        "name": "date",
+                        "datatype": "date"
+                    },
+                    {
+                        "identifier": "F02",
+                        "name": "voucher_type",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F03",
+                        "name": "voucher_number",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F04",
+                        "name": "reference",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F05",
+                        "name": "party_ledger",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F06",
+                        "name": "narration",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F07",
+                        "name": "master_id",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "LEDGER.LIST",
+                        "name": "entries",
+                        "datatype": "array",
+                        "fields": [
+                            {
+                                "identifier": "L01",
+                                "name": "ledger_name",
+                                "datatype": "string"
+                            },
+                            {
+                                "identifier": "L02",
+                                "name": "amount",
+                                "datatype": "number"
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "name": "voucher-inventory-lines",
+            "input": [
+                {
+                    "name": "fromDate",
+                    "datatype": "date"
+                },
+                {
+                    "name": "toDate",
+                    "datatype": "date"
+                }
+            ],
+            "output": {
+                "datatype": "array",
+                "fields": [
+                    {
+                        "identifier": "F01",
+                        "name": "date",
+                        "datatype": "date"
+                    },
+                    {
+                        "identifier": "F02",
+                        "name": "voucher_type",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F03",
+                        "name": "voucher_number",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F04",
+                        "name": "party_ledger",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F05",
+                        "name": "narration",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "F06",
+                        "name": "master_id",
+                        "datatype": "string"
+                    },
+                    {
+                        "identifier": "INVENTORY.LIST",
+                        "name": "entries",
+                        "datatype": "array",
+                        "fields": [
+                            {
+                                "identifier": "I01",
+                                "name": "stock_item",
+                                "datatype": "string"
+                            },
+                            {
+                                "identifier": "I02",
+                                "name": "quantity",
+                                "datatype": "number"
+                            },
+                            {
+                                "identifier": "I03",
+                                "name": "rate",
+                                "datatype": "number"
+                            },
+                            {
+                                "identifier": "I04",
+                                "name": "amount",
+                                "datatype": "number"
+                            },
+                            {
+                                "identifier": "I05",
+                                "name": "ledger_name",
+                                "datatype": "string"
+                            }
+                        ]
+                    }
+                ]
+            }
         }
     ]
 }

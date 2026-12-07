@@ -1,24 +1,12 @@
 import crypto from 'node:crypto';
-import initSqlJs from 'sql.js';
-import { sqljsWasmBase64 } from './generated/embedded.mjs';
 import type { ModelPullReportOutputFieldInfo } from './models.mjs';
+import { SQL } from './sqljs.mjs';
 import { reportColumnMetadata } from './tally.mjs';
 
-// sql.js is SQLite compiled to WebAssembly — a pure JS/WASM engine with no
-// native addon, so the whole server can be bundled into a single portable
-// executable (no per-platform .node binary to ship, unlike DuckDB).
-// A static import (not createRequire) keeps it visible to Bun's bundler so it
-// gets embedded in the compiled binary.
-
-// In-memory database — same lifecycle as the previous DuckDB `:memory:` engine:
-// tables are created per report, queried during a conversation, and dropped
-// after 15 minutes. Nothing is persisted across process restarts (by design).
-// The wasm bytes are passed in directly (embedded at build time) so sql.js never
-// touches the filesystem or node_modules — required for the single-binary build.
-// biome-ignore lint/suspicious/noExplicitAny: sql.js Database instance is untyped here.
-const SQL: any = await initSqlJs({
-  wasmBinary: Buffer.from(sqljsWasmBase64, 'base64'),
-});
+// In-memory database for report results: tables are created per report,
+// queried during a conversation, and dropped after 15 minutes. Nothing here is
+// persisted across process restarts (by design) — persistent past-year data
+// lives in the separate snapshot store (snapshot.mts).
 // biome-ignore lint/suspicious/noExplicitAny: sql.js Database instance is untyped here.
 const db: any = new SQL.Database();
 
@@ -130,21 +118,34 @@ export function cacheTable(reportName: string, data: any[]): Promise<string> {
 }
 
 export function executeSQL(sql: string): Promise<string> {
+  return runQuery(db, sql);
+}
+
+/**
+ * Run one SQL statement against a sql.js database and format the result as
+ * TSV (header row first). Shared with the snapshot store.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: sql.js Database instance is untyped here.
+export function runQuery(targetDb: any, sql: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     // biome-ignore lint/suspicious/noExplicitAny: sql.js Statement is untyped here.
     let stmt: any;
     try {
       // Use prepare/step (not db.exec) so column headers are returned even when
       // the query matches zero rows — matching the previous engine's behaviour.
-      stmt = db.prepare(sql);
+      stmt = targetDb.prepare(sql);
       const headers: string[] = stmt.getColumnNames();
 
       let retval = headers.join('\t') + '\n';
       while (stmt.step()) {
         // biome-ignore lint/suspicious/noExplicitAny: cell values are dynamic.
         const rowValues: any[] = stmt.get();
+        // Flatten tabs/newlines (common in narrations) so each row stays on
+        // one TSV line.
         const rowText = rowValues.map((cell) =>
-          cell === null || cell === undefined ? '' : String(cell),
+          cell === null || cell === undefined
+            ? ''
+            : String(cell).replace(/[\t\r\n]+/g, ' '),
         );
         retval += rowText.join('\t') + '\n';
       }
